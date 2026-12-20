@@ -1,0 +1,22 @@
+name: start-linux-1
+
+# 启动固定的 Linux runner 1（Mesh 节点 gh-linux-1，固定 Mesh IP）
+# 只能手动触发（或由门户的 Start 按钮通过 GitHub API 触发）。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-linux-1
+  cancel-in-progress: false
+
+jobs:
+  start:
+    uses: ./.github/workflows/runner.yml
+    with:
+      runner: "1"
+    secrets:
+      MESH_NODE_TOKEN: ${{ secrets.MESH_NODE_TOKEN_1 }}
+      SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}

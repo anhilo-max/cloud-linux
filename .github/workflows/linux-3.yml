@@ -1,0 +1,22 @@
+name: start-linux-3
+
+# 启动固定的 Linux runner 3（Mesh 节点 gh-linux-3，固定 Mesh IP）
+# 只能手动触发（或由门户的 Start 按钮通过 GitHub API 触发）。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-linux-3
+  cancel-in-progress: false
+
+jobs:
+  start:
+    uses: ./.github/workflows/runner.yml
+    with:
+      runner: "3"
+    secrets:
+      MESH_NODE_TOKEN: ${{ secrets.MESH_NODE_TOKEN_3 }}
+      SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}

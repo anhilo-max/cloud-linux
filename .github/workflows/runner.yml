@@ -1,0 +1,161 @@
+name: runner
+
+# 可复用 workflow：由 linux-1.yml / linux-2.yml / linux-3.yml 调用。
+# 每次只启动 1 台固定 Mesh IP 的 Linux runner，最长约 6 小时。
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "Runner number (1-3)"
+        required: true
+        type: string
+    secrets:
+      MESH_NODE_TOKEN:
+        required: true
+      SSH_PUBLIC_KEY:
+        required: true
+
+jobs:
+  start:
+    name: linux-${{ inputs.runner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      RUNNER_INDEX: ${{ inputs.runner }}
+
+    steps:
+      - name: 恢复 Mesh 注册状态（保持固定 Mesh IP）
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/mesh-state
+          key: mesh-state-linux-${{ inputs.runner }}-${{ github.run_id }}
+          restore-keys: mesh-state-linux-${{ inputs.runner }}-
+
+      - name: 配置 SSH 公钥登录
+        env:
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_PUBLIC_KEY:-}" ]; then
+            echo "::error::缺少仓库 secret SSH_PUBLIC_KEY"; exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          sudo mkdir -p /run/sshd
+          if ! dpkg -s openssh-server >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          fi
+          sudo ssh-keygen -A
+          sudo systemctl enable --now ssh 2>/dev/null || sudo service ssh start || sudo /usr/sbin/sshd
+          sudo ss -tlnp | grep -q ':22 ' && echo "sshd 已在 22 端口监听"
+          echo "USER=$(whoami)" >> "$GITHUB_ENV"
+
+      - name: 接入 Cloudflare Mesh（固定节点）
+        env:
+          MESH_NODE_TOKEN: ${{ secrets.MESH_NODE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MESH_NODE_TOKEN:-}" ]; then
+            echo "::error::缺少对应 Mesh 节点 token（MESH_NODE_TOKEN_${RUNNER_INDEX}）"; exit 1
+          fi
+          echo "::add-mask::${MESH_NODE_TOKEN}"
+
+          # 安装 Cloudflare One Client（headless: cloudflare-mesh）
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(. /etc/os-release && echo $VERSION_CODENAME) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cloudflare-mesh
+
+          # 有历史注册状态则直接恢复使用（同一个 Mesh 身份 → 同一个 Mesh IP）；否则用节点 token 首次注册
+          if [ -d "$HOME/mesh-state" ] && [ -n "$(sudo ls -A "$HOME/mesh-state" 2>/dev/null || true)" ]; then
+            echo "发现历史注册状态，恢复并沿用同一 Mesh 身份"
+            sudo mkdir -p /var/lib/cloudflare-warp
+            sudo cp -a "$HOME/mesh-state/." /var/lib/cloudflare-warp/
+            sudo chown -R root:root /var/lib/cloudflare-warp
+            sudo chmod 700 /var/lib/cloudflare-warp
+            sudo systemctl restart warp-svc 2>/dev/null || sudo service warp-svc restart || true
+            sleep 3
+            sudo warp-cli --accept-tos connect
+          else
+            echo "首次注册 Mesh 节点"
+            sudo warp-cli --accept-tos connector new "$MESH_NODE_TOKEN"
+            sudo warp-cli --accept-tos connect
+          fi
+
+          # 等待连接成功（注意不能只 grep Connected，Disconnected 也包含该词）
+          st=""
+          for i in $(seq 1 40); do
+            st=$(sudo warp-cli --accept-tos status 2>&1 || true)
+            if echo "$st" | grep -q "Status update: Connected"; then break; fi
+            sleep 3
+          done
+          echo "$st"
+          if ! echo "$st" | grep -q "Status update: Connected"; then
+            echo "::error::Mesh 节点未连接"
+            ip -4 -o addr show || true
+            sudo journalctl -u warp-svc --no-pager -n 80 || true
+            exit 1
+          fi
+
+          # 等待并读取 Mesh IP（100.64.0.0/12 内）
+          MESH_IP=""
+          for i in $(seq 1 20); do
+            MESH_IP=$(ip -4 -o addr show | awk '{print $2" "$4}' | grep -E ' 100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' | awk '{print $2}' | cut -d/ -f1 | head -1 || true)
+            [ -n "$MESH_IP" ] && break
+            sleep 2
+          done
+          ip -4 -o addr show || true
+          echo "MESH_IP=${MESH_IP:-unknown}" >> "$GITHUB_ENV"
+          echo "Linux runner ${RUNNER_INDEX} 已上线，Mesh IP: ${MESH_IP:-unknown}"
+          sudo warp-cli --accept-tos status || true
+
+      - name: 输出摘要
+        run: |
+          {
+            echo "### Linux runner ${RUNNER_INDEX} 已启动 :rocket:"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| Run | [#${GITHUB_RUN_NUMBER}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |"
+            echo "| Runner | \`linux-${RUNNER_INDEX}\` |"
+            echo "| 存活时长 | 最长约 6 小时（到期自动注销） |"
+            echo "| Mesh IP（固定） | \`${MESH_IP}\` |"
+            echo "| SSH | \`ssh ${USER}@${MESH_IP}\` |"
+            echo ""
+            echo "> 需要本机已接入同一 Cloudflare Mesh（Cloudflare One Client / WARP）才能访问该 Mesh IP。"
+            echo "> 本次运行结束后会保存注册状态并断开连接，下次启动沿用同一注册身份，Mesh IP 不变。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 保持运行（最长约 6 小时）
+        run: |
+          set -euo pipefail
+          # GitHub Actions 单 job 上限 360 分钟；预留启动/清理时间，保持 355 分钟
+          END=$(( $(date +%s) + 355 * 60 ))
+          echo "保持运行至 $(date -u -d @"$END" '+%Y-%m-%d %H:%M UTC')"
+          while [ "$(date +%s)" -lt "$END" ]; do
+            sleep 60
+            if ! sudo warp-cli --accept-tos status 2>&1 | grep -q "Status update: Connected"; then
+              echo "Mesh 连接断开，尝试重连..."
+              sudo warp-cli --accept-tos connect || true
+            fi
+          done
+
+      - name: 保存注册状态并断开
+        if: always()
+        run: |
+          sudo warp-cli --accept-tos disconnect || true
+          rm -rf "$HOME/mesh-state" && mkdir -p "$HOME/mesh-state"
+          # 等待客户端把注册状态落盘后备份（不删除 registration，保留节点身份）
+          sleep 2
+          sudo cp -a /var/lib/cloudflare-warp/. "$HOME/mesh-state/" || true
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/mesh-state"
+          find "$HOME/mesh-state" -maxdepth 2 -printf '%M %u:%g %p\n' | sed "s|$HOME|~|" || true
+          echo "已备份注册状态并断开连接"
+
+      - name: 保存注册状态缓存
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/mesh-state
+          key: mesh-state-linux-${{ inputs.runner }}-${{ github.run_id }}
