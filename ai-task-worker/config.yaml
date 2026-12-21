@@ -60,7 +60,10 @@ worker:
     hard_timeout_seconds: 600       # agent_exec may use up to 540s plus grace
     grace_seconds: 1.0
     max_output_bytes: 4194304       # headroom for cyber-harness logs / command output
-    max_memory_mb: 4096             # Go runtime needs more virtual address space than 1 GiB
+    # 0 disables RLIMIT_AS. cyber-harness's Go/WASM RE2 reserves a 4 GiB virtual
+    # address range at startup (it cannot run under a lower per-process address limit).
+    # Hard timeout, CPU and file-size limits still apply.
+    max_memory_mb: 0
     # No command-name allowlist: sandbox_exec runs any argv as the worker OS user.
     # This is process/resource isolation, not a hostile multi-tenant sandbox.
 
