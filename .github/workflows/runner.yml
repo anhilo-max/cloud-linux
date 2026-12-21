@@ -14,6 +14,8 @@ on:
         required: true
       SSH_PUBLIC_KEY:
         required: true
+      AI_TASK_AUTH_TOKEN:
+        required: true
 
 jobs:
   start:
@@ -122,18 +124,65 @@ jobs:
             echo "| 存活时长 | 最长约 6 小时（到期自动注销） |"
             echo "| Mesh IP（固定） | \`${MESH_IP}\` |"
             echo "| SSH | \`ssh ${USER}@${MESH_IP}\` |"
+            echo "| AI Task Worker | 自动启动：\`gh-linux-${RUNNER_INDEX}\` → \`http://${MESH_IP}:8001\` |"
             echo ""
             echo "> 需要本机已接入同一 Cloudflare Mesh（Cloudflare One Client / WARP）才能访问该 Mesh IP。"
             echo "> 本次运行结束后会保存注册状态并断开连接，下次启动沿用同一注册身份，Mesh IP 不变。"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 保持运行（最长约 6 小时）
+      - name: 安装 AI 调度 Worker 节点
         run: |
           set -euo pipefail
+          APP_DIR="$HOME/ai-task-worker"
+          rm -rf "$APP_DIR"
+          mkdir -p "$APP_DIR/data"
+          cp -R "$GITHUB_WORKSPACE/ai-task-worker/." "$APP_DIR/"
+          python3 -m venv "$APP_DIR/.venv"
+          "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -q -r "$APP_DIR/requirements.txt"
+          echo "已安装 ai-task-worker: $(python3 --version)"
+
+      - name: 保持运行（最长约 6 小时）
+        env:
+          AI_TASK_AUTH_TOKEN: ${{ secrets.AI_TASK_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          APP_DIR="$HOME/ai-task-worker"
+          if [ -z "${AI_TASK_AUTH_TOKEN:-}" ]; then
+            echo "::error::缺少仓库 secret AI_TASK_AUTH_TOKEN"; exit 1
+          fi
+          echo "::add-mask::$AI_TASK_AUTH_TOKEN"
+
+          # Start the VPC execution node for this run. The Worker gateway reaches it over
+          # Cloudflare Mesh via a Workers VPC binding; the node authenticates its heartbeats
+          # and callbacks with the shared cluster token.
+          export CLUSTER_AUTH_TOKEN="$AI_TASK_AUTH_TOKEN"
+          export GATEWAY_URL="https://cf-master.masktty.workers.dev"
+          export WORKER_NODE_ID="gh-linux-${RUNNER_INDEX}"
+          export WORKER_ADVERTISE_URL="http://${MESH_IP}:8001"
+          export WORKER_PORT="8001"
+          export VPC_CONFIG="$APP_DIR/config.yaml"
+          cd "$APP_DIR"
+          .venv/bin/python worker_node.py > "$APP_DIR/worker.log" 2>&1 &
+          WORKER_PID=$!
+          trap 'kill "$WORKER_PID" 2>/dev/null || true; wait "$WORKER_PID" 2>/dev/null || true' EXIT
+
+          HEALTHY=""
+          for i in $(seq 1 25); do
+            if curl -fsS "http://127.0.0.1:8001/health" > /tmp/ai-worker-health.json 2>/dev/null; then HEALTHY=1; break; fi
+            if ! kill -0 "$WORKER_PID" 2>/dev/null; then echo "::error::AI worker 已退出"; tail -80 "$APP_DIR/worker.log"; exit 1; fi
+            sleep 1
+          done
+          if [ -z "$HEALTHY" ]; then echo "::error::AI worker /health 未就绪"; tail -80 "$APP_DIR/worker.log"; exit 1; fi
+          cat /tmp/ai-worker-health.json
+          echo "AI worker 已启动: ${WORKER_NODE_ID} ${WORKER_ADVERTISE_URL} (pid ${WORKER_PID})"
+
           # GitHub Actions 单 job 上限 360 分钟；预留启动/清理时间，保持 355 分钟
           END=$(( $(date +%s) + 355 * 60 ))
           echo "保持运行至 $(date -u -d @"$END" '+%Y-%m-%d %H:%M UTC')"
           while [ "$(date +%s)" -lt "$END" ]; do
+            if ! kill -0 "$WORKER_PID" 2>/dev/null; then
+              echo "::error::AI worker 意外退出"; tail -100 "$APP_DIR/worker.log"; exit 1
+            fi
             sleep 60
             if ! sudo warp-cli --accept-tos status 2>&1 | grep -q "Status update: Connected"; then
               echo "Mesh 连接断开，尝试重连..."

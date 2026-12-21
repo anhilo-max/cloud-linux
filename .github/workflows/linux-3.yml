@@ -20,3 +20,4 @@ jobs:
     secrets:
       MESH_NODE_TOKEN: ${{ secrets.MESH_NODE_TOKEN_3 }}
       SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+      AI_TASK_AUTH_TOKEN: ${{ secrets.AI_TASK_AUTH_TOKEN }}

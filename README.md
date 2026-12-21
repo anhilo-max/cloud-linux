@@ -7,6 +7,7 @@
 - 注册状态（`/var/lib/cloudflare-warp`）通过 Actions Cache 按 runner 持久化，每次启动沿用同一注册身份，**Mesh IP 固定不变**
 - 单机最长运行约 6 小时（GitHub Actions 单 job 上限 360 分钟，保持 355 分钟后自动保存状态并断开）
 - 触发方式：`workflow_dispatch`（无参数，手动或由门户按钮调用）
+- 每次启动会自动在机器上运行 `ai-task-worker/worker_node.py`（端口 `8001`，只经 Cloudflare Mesh 可达），并向 `cf-master` Worker 的 Durable Object 网关发送心跳。节点无需自建 gateway；Gateway 调度逻辑在 Cloudflare Worker 内，通过 Workers VPC binding 访问 Mesh
 
 ## 工作方式
 
@@ -16,6 +17,7 @@
    - 写入 `SSH_PUBLIC_KEY` 到 `runner` 用户的 `authorized_keys`，启动 sshd（仅密钥登录）
    - 安装 `cloudflare-mesh` 并连接，输出固定 Mesh IP（`100.96.0.0/12`）
    - 在 Job Summary 输出 Mesh IP 与 `ssh runner@<Mesh IP>` 命令
+   - 安装 Python 依赖并启动 `ai-task-worker` FastAPI 节点；它向 Worker 注册为 `gh-linux-<n>`，在 `:8001` 接收 `/execute`
    - 保持运行约 6 小时或直到被取消
    - 结束时断开连接、备份注册状态到 Actions Cache；不删除 Mesh 节点
 
@@ -35,6 +37,10 @@ gh workflow run linux-3.yml -R anhilo-max/cloud-linux
 ssh runner@<固定 Mesh IP>
 ```
 
+AI 任务节点的健康状态、队列和最近任务可在 WOF SSO 门户的 **Workers 连接** 卡片
+（`https://workers.wof.de5.net/`，受 Cloudflare Access 保护）查看。节点的任务 API
+仍为 `https://cf-master.masktty.workers.dev`，Agent 使用 MCP `https://cf-master.masktty.workers.dev/mcp`。
+
 > 本机需要先接入同一 Cloudflare Mesh（Cloudflare One Client / WARP）才能访问这些 Mesh IP。
 > 机器生命周期最长约 6 小时，任务结束即销毁；不要放需要持久化的数据。
 
@@ -46,12 +52,14 @@ ssh runner@<固定 Mesh IP>
 | `MESH_NODE_TOKEN_1` | 固定 Mesh 节点 `gh-linux-1` 的节点 token |
 | `MESH_NODE_TOKEN_2` | 固定 Mesh 节点 `gh-linux-2` 的节点 token |
 | `MESH_NODE_TOKEN_3` | 固定 Mesh 节点 `gh-linux-3` 的节点 token |
+| `AI_TASK_AUTH_TOKEN` | cf-master Worker 的 `AUTH_TOKEN` secret，用于节点心跳、回调和结果上传 |
 
 Mesh 节点在 Cloudflare 控制台预先创建，workflow 只需节点 token，不持有 Cloudflare API Token。
+`AI_TASK_AUTH_TOKEN` 是 cf-master Worker 的集群 Bearer，不进公开仓库；workflow 在日志里用 `add-mask` 隐藏它。
 
 ## 安全说明
 
 - 仓库是公开的，但 workflow **只有 `workflow_dispatch`**，且 secrets 只在默认分支的 workflow 中可用；请**不要**给本仓库添加 `pull_request` / `pull_request_target` / `issue_comment` 等可被外部触发的事件，也不要在 workflow 里 checkout 并执行外部 PR 的代码。
-- Mesh 节点 token 在日志中已 `add-mask`；节点 token 仅能注册对应节点。
+- Mesh 节点 token 与 `AI_TASK_AUTH_TOKEN` 在日志中已 `add-mask`；节点 token 仅能注册对应节点。
 - 注册状态缓存只包含对应 Mesh 节点的注册信息，仅本仓库默认分支的 workflow 可恢复。
 - 机器只存在于 GitHub 的临时 runner 里，结束后完全销毁。

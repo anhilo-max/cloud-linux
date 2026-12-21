@@ -1,0 +1,84 @@
+# =============================================================================
+# Distributed AI task cluster — configuration template
+# =============================================================================
+# `${NAME}` is required; `${NAME:-default}` has a default. Secrets come from the
+# environment. Run each VPC machine with its own worker.node_id, advertise_url,
+# tags and db_path (copy this file per node or override with env expansion).
+# The scheduling gateway runs as a Cloudflare Durable Object
+# (cf-master/src/gateway.ts). This file configures only the VPC execution node.
+# Node allow-list/routes/gateway timings live in cf-master/wrangler.toml.
+# The fixed Mesh addresses are recorded from cloud-linux (gh-linux-1/2/3);
+# confirm them against the Actions Job Summary before deployment:
+# https://github.com/anhilo-max/cloud-linux.
+
+auth:
+  # Also set as the Cloudflare Worker secret AUTH_TOKEN.
+  token: "${CLUSTER_AUTH_TOKEN}"
+
+worker:
+  # Copy/deploy this file on each node and change these five fields per node.
+  node_id: "${WORKER_NODE_ID:-gh-linux-1}"
+  advertise_url: "${WORKER_ADVERTISE_URL:-http://100.96.0.7:8001}"
+  host: "0.0.0.0"
+  port: ${WORKER_PORT:-8001}
+  # cloud-linux runners are CPU-only, so they advertise sandbox but not gpu.
+  # Add "gpu" explicitly on a real GPU host with requirements-ai.txt installed.
+  tags: ["sandbox"]
+
+  # Base URL of the Cloudflare Worker (not a VPC gateway process). The Worker's
+  # Durable Object gateway calls this node through a Workers VPC binding, and
+  # this node posts heartbeats to <gateway_url>/internal/heartbeat and callbacks
+  # to <gateway_url>/tasks/<id>/callback. Match the Worker's custom domain /
+  # workers.dev origin, and include it in allowed_callback_origins below.
+  gateway_url: "${GATEWAY_URL:-https://cf-master.masktty.workers.dev}"
+  max_concurrency: 4
+  io_timeout_seconds: 60
+  # Heartbeats now hit both the Worker and its Durable Object, so they consume Free-plan
+  # requests. 15s x 3 nodes = 17,280 heartbeats/day; do not use 2s for always-on nodes.
+  # Slot refill after a task is driven by callbacks, not this interval.
+  heartbeat_interval_seconds: 15.0
+  heartbeat_request_timeout_seconds: 10.0
+  db_path: "./data/worker-${WORKER_NODE_ID:-gh-linux-1}.sqlite3"
+  work_dir: "./data/work"
+  max_payload_bytes: 10485760
+
+  # The worker only fetches payload URLs / posts callbacks to these origins.
+  # 127.0.0.1:9000 and 127.0.0.1:8787 are for the local smoke test; remove them
+  # in production.
+  allowed_payload_origins:
+    # MCP submit_task inline input pointers: https://<API>/inputs/<task_id>/<token>.
+    - "https://cf-master.masktty.workers.dev"
+    - "http://127.0.0.1:9000"
+    - "http://127.0.0.1:8787"
+  allowed_callback_origins:
+    - "https://cf-master.masktty.workers.dev"
+    - "http://127.0.0.1:8787"
+
+  # CPU handlers and CLI sandbox jobs run in ProcessPoolExecutor slots, never
+  # on the event loop. A timed-out slot is SIGKILLed and its executor replaced.
+  process_pool:
+    max_workers: 2
+    hard_timeout_seconds: 120
+    grace_seconds: 1.0
+    max_output_bytes: 1048576
+    max_memory_mb: 1024
+    allowed_commands: ["python3"]
+
+  # Deployed result-object endpoint (Workers KV behind cf-master + Bearer). The
+  # worker PUTs JSON bytes to upload_url_template and gives CF only
+  # public_url_template. An S3/MinIO/R2 gateway can replace this contract.
+  result_store:
+    upload_url_template: "https://cf-master.masktty.workers.dev/objects/results/{task_id}"
+    public_url_template: "https://cf-master.masktty.workers.dev/results/{task_id}"
+    request_headers:
+      Authorization: "Bearer ${CLUSTER_AUTH_TOKEN}"
+    timeout_seconds: 20
+    max_result_bytes: 20971520
+
+  # Persistent callback outbox: survives restart, exponential retry; a duplicate
+  # /execute for a terminal task reactivates delivery.
+  callback:
+    max_attempts: 12
+    timeout_seconds: 5
+    base_backoff_seconds: 1
+    max_backoff_seconds: 60
