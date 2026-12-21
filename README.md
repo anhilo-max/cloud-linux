@@ -36,6 +36,12 @@
 仍保留超时、CPU 与文件大小限制。cyber-harness 可使用 shell/file 工具，属于受信任的个人
 Agent，不是多租户安全沙箱。
 
+提交任务时可选带 `session_id`（根 session handle）。同一 `session_id` 的任务会被 Gateway
+粘到同一节点；`sandbox_exec` / `agent_exec` 在节点 `<work_dir>/<node>/sessions/<hash>/`
+复用同一工作目录（`cwd` 和 `HOME`），因此同一 session 的文件、依赖与 `.cyber` 状态可跨任务
+保留。无 `session_id` 的任务仍使用每任务一次性目录并结束后清理；session 目录默认 24 小时
+过期，节点重启时清理过期目录。`agent_session_id` 仅作为子 agent 追踪字段，不参与调度。
+
 ## 使用
 
 在 Actions 页面分别点击 `start-linux-1` / `start-linux-2` / `start-linux-3` 的 **Run workflow**，或手动：
