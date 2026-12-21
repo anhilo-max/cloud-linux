@@ -26,6 +26,9 @@ jobs:
       RUNNER_INDEX: ${{ inputs.runner }}
 
     steps:
+      - name: 检出仓库（获取 ai-task-worker）
+        uses: actions/checkout@v4
+
       - name: 恢复 Mesh 注册状态（保持固定 Mesh IP）
         uses: actions/cache/restore@v4
         with:
