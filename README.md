@@ -29,8 +29,10 @@
 
 `agent_exec` 使用 cyber-harness 的模型配置：workflow 将仓库 secret `CYBER_API_KEY` 设为
 `CYBER_API_KEY`，并固定 `CYBER_BASE_URL=https://ai.wof.de5.net/v1`、`CYBER_MODEL=auto`、
-`CYBER_PROVIDER=openai`。模型调用发生在节点上；`agent_exec` 最长 540 秒，节点进程池硬超时为
-600 秒。节点关闭 `RLIMIT_AS`（cyber-harness 的 Go/WASM RE2 需要 4 GiB 虚拟地址空间），
+`CYBER_PROVIDER=openai`。模型调用发生在节点上；`agent_exec` 默认 1800 秒、最长 3600 秒，
+节点进程池硬超时为 3660 秒；节点会在启动约 4h45m 后 drain（停止接新任务，在途任务继续，
+最晚约 70 分钟后 runner 结束）。节点关闭 `RLIMIT_AS`
+（cyber-harness 的 Go/WASM RE2 需要 4 GiB 虚拟地址空间），
 仍保留超时、CPU 与文件大小限制。cyber-harness 可使用 shell/file 工具，属于受信任的个人
 Agent，不是多租户安全沙箱。
 

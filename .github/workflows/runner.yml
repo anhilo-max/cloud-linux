@@ -130,6 +130,7 @@ jobs:
             echo "| Mesh IP（固定） | \`${MESH_IP}\` |"
             echo "| SSH | \`ssh ${USER}@${MESH_IP}\` |"
             echo "| AI Task Worker | 自动启动：\`gh-linux-${RUNNER_INDEX}\` → \`http://${MESH_IP}:8001\` |"
+            echo "| 接单截止 | 启动约 4h45m 后 drain（停止接新任务，在途任务继续） |"
             echo ""
             echo "> 需要本机已接入同一 Cloudflare Mesh（Cloudflare One Client / WARP）才能访问该 Mesh IP。"
             echo "> 本次运行结束后会保存注册状态并断开连接，下次启动沿用同一注册身份，Mesh IP 不变。"
@@ -170,6 +171,7 @@ jobs:
           CYBER_PROVIDER: openai
           CYBER_BASE_URL: https://ai.wof.de5.net/v1
           CYBER_MODEL: auto
+          WORKER_DRAIN_AFTER_SECONDS: "17100"
         run: |
           set -euo pipefail
           APP_DIR="$HOME/ai-task-worker"

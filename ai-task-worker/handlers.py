@@ -172,14 +172,14 @@ def prepare_sandbox_exec(ctx: TaskContext) -> SandboxSpec:
 # Headless cyber-harness (cyber-scan / aiscan) agent task
 # ---------------------------------------------------------------------------
 
-AGENT_DEFAULT_TIMEOUT_SECONDS = 300
-AGENT_MAX_TIMEOUT_SECONDS = 540
+AGENT_DEFAULT_TIMEOUT_SECONDS = 1800
+AGENT_MAX_TIMEOUT_SECONDS = 3600
 
 
 def prepare_agent_exec(ctx: TaskContext) -> SandboxSpec:
     """Turn a prompt into a one-shot `aiscan agent` execution.
 
-    Payload: {"prompt": "...", "timeout_seconds": 300}.
+    Payload: {"prompt": "...", "timeout_seconds": 1800}.
     The agent binary, model endpoint and key come from the node environment
     (CYBER_SCAN_BIN, CYBER_PROVIDER, CYBER_BASE_URL, CYBER_MODEL, CYBER_API_KEY).
     The agent runs in the job's scratch directory and may call shell and file tools;

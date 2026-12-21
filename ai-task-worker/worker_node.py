@@ -672,6 +672,9 @@ class WorkerNode:
         self.io_timeout = float(self.cfg.get("io_timeout_seconds", 60))
         self.heartbeat_interval = float(self.cfg.get("heartbeat_interval_seconds", 2.0))
         self.heartbeat_request_timeout = float(self.cfg.get("heartbeat_request_timeout_seconds", 3.0))
+        self.drain_after_seconds = max(0.0, float(self.cfg.get("drain_after_seconds", 0) or 0))
+        self._started_monotonic = time.monotonic()
+        self._draining = False
         self.max_payload_bytes = int(self.cfg.get("max_payload_bytes", 10 * 1024 * 1024))
         self.allowed_payload_origins: list[str] = list(self.cfg.get("allowed_payload_origins", []))
         self.allowed_callback_origins: list[str] = list(self.cfg.get("allowed_callback_origins", []))
@@ -768,6 +771,7 @@ class WorkerNode:
                 "tags": list(self.tags),
                 "task_types": self.task_types,
                 "advertise_url": self.advertise_url,
+                "draining": self._draining,
             }
 
         @app.post("/execute", status_code=status.HTTP_202_ACCEPTED)
@@ -781,6 +785,12 @@ class WorkerNode:
                 validate_payload_target(meta, self.allowed_payload_origins)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if self._draining:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="worker node is draining and not accepting new tasks",
+                    headers={"Retry-After": "5"},
+                )
             if meta.task_type not in self.task_types:
                 raise HTTPException(status_code=422, detail=f"no handler for task_type {meta.task_type}")
 
@@ -1003,11 +1013,23 @@ class WorkerNode:
         assert self.http is not None
         logger.info("heartbeat loop started; gateway=%s", self.gateway_url)
         while True:
+            if (
+                self.drain_after_seconds > 0
+                and time.monotonic() - self._started_monotonic >= self.drain_after_seconds
+                and not self._draining
+            ):
+                self._draining = True
+                logger.info(
+                    "heartbeat drain started after %.0fs; no new task types will be advertised",
+                    self.drain_after_seconds,
+                )
             payload = {
                 "node_id": self.node_id,
                 "advertise_url": self.advertise_url,
                 "tags": list(self.tags),
-                "task_types": self.task_types,
+                # Empty task_types is the gateway's capability filter: existing tasks continue,
+                # but no new task can be scheduled to a draining node.
+                "task_types": [] if self._draining else self.task_types,
                 "max_concurrency": self.max_concurrency,
                 "active_task_ids": sorted(self.active_ids),
                 "recently_finished_task_ids": list(self.recent_finished),
