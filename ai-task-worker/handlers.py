@@ -13,8 +13,10 @@ only the resulting ``result_url`` in the callback.
 
 from __future__ import annotations
 
+import base64
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -212,14 +214,20 @@ def prepare_agent_exec(ctx: TaskContext) -> SandboxSpec:
     if not env.get("CYBER_API_KEY"):
         raise RuntimeError("CYBER_API_KEY is not configured on this worker node")
 
-    argv = [
-        binary,
-        "agent",
-        "--no-color",
-        "--output-format=json",
-        f"--timeout={timeout}",
-        f"--prompt={prompt}",
-    ]
+    # `--prompt` accepts a natural-language prompt or a prompt-file path. Passing long
+    # prompts directly makes the CLI stat() a path longer than NAME_MAX on Linux, so
+    # always hand it a real temp file (base64 keeps arbitrary prompt text off the shell).
+    prompt_b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'prompt_file="$(mktemp /tmp/cyber-agent-prompt.XXXXXX)"',
+            'trap \'rm -f "$prompt_file"\' EXIT',
+            f"printf '%s' '{prompt_b64}' | base64 -d > \"$prompt_file\"",
+            f"{shlex.quote(binary)} agent --no-color --output-format=json --timeout={int(timeout)} --prompt=\"$prompt_file\"",
+        ]
+    )
+    argv = ["/bin/bash", "-c", script]
     return SandboxSpec(argv=argv, timeout_seconds=float(timeout), env=env)
 
 
