@@ -21,8 +21,7 @@ worker:
   advertise_url: "${WORKER_ADVERTISE_URL:-http://100.96.0.7:8001}"
   host: "0.0.0.0"
   port: ${WORKER_PORT:-8001}
-  # cloud-linux runners are CPU-only, so they advertise sandbox but not gpu.
-  # Add "gpu" explicitly on a real GPU host with requirements-ai.txt installed.
+  # Capability tag matched by cf-master TASK_ROUTES for sandbox_exec.
   tags: ["sandbox"]
 
   # Base URL of the Cloudflare Worker (not a VPC gateway process). The Worker's
@@ -62,7 +61,8 @@ worker:
     grace_seconds: 1.0
     max_output_bytes: 1048576
     max_memory_mb: 1024
-    allowed_commands: ["python3"]
+    # No command-name allowlist: sandbox_exec runs any argv as the worker OS user.
+    # This is process/resource isolation, not a hostile multi-tenant sandbox.
 
   # Deployed result-object endpoint (Workers KV behind cf-master + Bearer). The
   # worker PUTs JSON bytes to upload_url_template and gives CF only

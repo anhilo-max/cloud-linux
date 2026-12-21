@@ -1,4 +1,4 @@
-"""Example AI / CPU / command handlers.
+"""Example I/O, CPU and command handlers.
 
 There are three execution contracts, matching the three workers in worker_node.py:
 
@@ -59,7 +59,7 @@ async def handle_remote_llm(ctx: TaskContext) -> Any:
         LLM_MODEL=...                     # optional default
     Payload: {"prompt": "...", "max_tokens": 512, "model": "..."}.
 
-    No inference library or GPU is required on this node; this is the cheap I/O path.
+    No inference library is required on this node; this is the cheap I/O path.
     """
     payload = ctx.payload
     if not isinstance(payload, dict):
@@ -124,53 +124,6 @@ def handle_text_summarize(payload: Any, task_id: str) -> Any:
     }
 
 
-# Pipelines are cached per worker process. A ProcessPoolExecutor slot is recycled on timeout.
-_GPU_PIPELINES: dict[tuple[str, str], Any] = {}
-
-
-def handle_gpu_infer(payload: Any, task_id: str) -> Any:
-    """Optional real GPU text-generation example.
-
-    Install the optional packages first:
-        pip install torch transformers accelerate
-    (Use the CUDA wheel matching the node's driver; see requirements-ai.txt.)
-
-    Payload: {"prompt": "...", "model": "...", "max_new_tokens": 128}.
-    A missing ``model`` can be supplied through GPU_INFER_DEFAULT_MODEL. If no CUDA device is
-    available the handler still runs on CPU, unless payload.require_cuda is true.
-    """
-    if not isinstance(payload, dict):
-        raise ValueError("gpu_infer payload must be a JSON object")
-    prompt = require_nonempty_string(payload.get("prompt"), "prompt", max_length=100_000)
-    model = payload.get("model") or os.environ.get("GPU_INFER_DEFAULT_MODEL")
-    if not isinstance(model, str) or not model:
-        raise ValueError("payload.model (or GPU_INFER_DEFAULT_MODEL) is required")
-    max_new_tokens = _bounded_int(payload.get("max_new_tokens", 128), "max_new_tokens", 1, 2048)
-
-    try:
-        import torch
-        from transformers import pipeline
-    except ImportError as exc:  # pragma: no cover - depends on optional GPU packages
-        raise RuntimeError("install optional GPU dependencies: pip install -r requirements-ai.txt") from exc
-
-    use_cuda = bool(torch.cuda.is_available())
-    if not use_cuda and bool(payload.get("require_cuda", False)):
-        raise RuntimeError("require_cuda=true but CUDA is not available in this process")
-    device = 0 if use_cuda else -1
-    key = (model, "cuda" if use_cuda else "cpu")
-    generator = _GPU_PIPELINES.get(key)
-    if generator is None:
-        generator = pipeline("text-generation", model=model, device=device)
-        _GPU_PIPELINES[key] = generator
-    outputs = generator(prompt, max_new_tokens=max_new_tokens, do_sample=False, return_full_text=False)
-    return {
-        "model": model,
-        "device": key[1],
-        "output": outputs[0]["generated_text"],
-        "task_id": task_id,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Command-line sandbox preparation (execution itself lives in worker_node.py)
 # ---------------------------------------------------------------------------
@@ -182,9 +135,9 @@ def prepare_sandbox_exec(ctx: TaskContext) -> SandboxSpec:
     Payload: {"argv": ["python3", "-c", "print('hi')"], "timeout_seconds": 2,
               "env": {"NAME": "value"}}.
 
-    The worker applies the hard timeout, resource limits and allowed-command policy. This is
-    process-level isolation, NOT a security boundary for hostile tenants (use a container or
-    microVM runtime for that).
+    The worker applies the hard timeout and resource limits. There is intentionally no
+    command-name allowlist; argv is executed directly. This is process-level isolation,
+    NOT a security boundary for hostile tenants (use a container or microVM runtime for that).
     """
     payload = ctx.payload
     if not isinstance(payload, dict):
@@ -224,7 +177,6 @@ IO_HANDLERS: dict[str, Callable[[TaskContext], Awaitable[Any]]] = {
 }
 CPU_HANDLERS: dict[str, Callable[[Any, str], Any]] = {
     "text_summarize": handle_text_summarize,
-    "gpu_infer": handle_gpu_infer,
 }
 SANDBOX_HANDLERS: dict[str, Callable[[TaskContext], SandboxSpec]] = {
     "sandbox_exec": prepare_sandbox_exec,

@@ -478,7 +478,6 @@ class ProcessJobRunner:
         self.grace = float(process_cfg.get("grace_seconds", 1.0))
         self.max_output_bytes = int(process_cfg.get("max_output_bytes", 1_048_576))
         self.max_memory_mb = int(process_cfg.get("max_memory_mb", 1024))
-        self.allowed_commands = [str(command) for command in process_cfg.get("allowed_commands", ["python3"])]
         self.max_result_bytes = int(worker_cfg.get("result_store", {}).get("max_result_bytes", 25 * 1024 * 1024))
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -513,10 +512,8 @@ class ProcessJobRunner:
     async def run_sandbox(self, spec: SandboxSpec) -> bytes:
         if self._closing:
             raise ProcessJobFailure("process runner is shutting down")
-        if not spec.argv or Path(spec.argv[0]).name not in self.allowed_commands:
-            raise TaskExecutionError(
-                f"command {spec.argv[0] if spec.argv else ''!r} is not in process_pool.allowed_commands"
-            )
+        if not spec.argv:
+            raise TaskExecutionError("sandbox argv must not be empty")
         timeout_seconds = min(spec.timeout_seconds or self.hard_timeout, self.hard_timeout)
         return await self._run_job(
             {

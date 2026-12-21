@@ -1,8 +1,0 @@
-# Optional dependencies for the gpu_infer handler only.
-# Install the PyTorch wheel matching your NVIDIA driver/CUDA first, then:
-#   pip install -r requirements-ai.txt
-# CPU-only demonstration: pip install torch (use the wheel from pytorch.org for your platform).
-# A CUDA wheel is NOT included here because the correct build depends on the node driver.
-torch
-transformers
-accelerate

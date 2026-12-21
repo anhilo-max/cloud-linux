@@ -21,6 +21,10 @@
    - 保持运行约 6 小时或直到被取消
    - 结束时断开连接、备份注册状态到 Actions Cache；不删除 Mesh 节点
 
+节点只执行 `echo`、`text_summarize`、`llm_remote`、`sandbox_exec` 四类任务，不含 GPU
+任务。`sandbox_exec` 不设命令名白名单，`argv` 直接执行（仍是进程/资源隔离，不是恶意多租户
+安全容器）。
+
 ## 使用
 
 在 Actions 页面分别点击 `start-linux-1` / `start-linux-2` / `start-linux-3` 的 **Run workflow**，或手动：
