@@ -56,6 +56,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
 # SQLite keys and object-store keys. Keep the accepted alphabet intentionally narrow.
 _TASK_ID_RE = r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
 _TASK_TYPE_RE = r"^[a-z0-9][a-z0-9_.-]{0,63}$"
+_SESSION_ID_RE = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _URL_MAX = 4096
 
 
@@ -68,6 +69,9 @@ class TaskMetadata(BaseModel):
     task_type: str = Field(pattern=_TASK_TYPE_RE)
     payload_url: str = Field(max_length=_URL_MAX)
     callback_url: str = Field(max_length=_URL_MAX)
+    # Optional root-session handle assigned by the Worker. The node uses it for a
+    # per-session persistent workspace directory; task_id remains per-job.
+    session_id: str | None = Field(default=None, pattern=_SESSION_ID_RE)
 
     @field_validator("payload_url", "callback_url")
     @classmethod

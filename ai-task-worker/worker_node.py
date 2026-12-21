@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
 import logging
 import math
@@ -369,6 +370,7 @@ def _read_limited(path: Path, limit: int) -> tuple[str, bool]:
 def _run_sandbox_process(job: dict[str, Any]) -> dict[str, Any]:
     """Runs inside a ProcessPool worker. The command gets its own session/process group."""
     scratch_dir = Path(job["scratch_dir"])
+    workdir = Path(job.get("workdir") or job["scratch_dir"])
     marker_path = Path(job["marker_path"])
     stdout_path = scratch_dir / "stdout.log"
     stderr_path = scratch_dir / "stderr.log"
@@ -380,8 +382,8 @@ def _run_sandbox_process(job: dict[str, Any]) -> dict[str, Any]:
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": "C.UTF-8",
-        "HOME": str(scratch_dir),
-        "TMPDIR": str(scratch_dir),
+        "HOME": str(workdir),
+        "TMPDIR": str(workdir),
         "PYTHONUNBUFFERED": "1",
     }
     child_env.update(job.get("env", {}))
@@ -393,7 +395,7 @@ def _run_sandbox_process(job: dict[str, Any]) -> dict[str, Any]:
             stdin=subprocess.DEVNULL,
             stdout=stdout_handle,
             stderr=stderr_handle,
-            cwd=str(scratch_dir),
+            cwd=str(workdir),
             env=child_env,
             start_new_session=True,
             close_fds=True,
@@ -509,7 +511,7 @@ class ProcessJobRunner:
             timeout_seconds,
         )
 
-    async def run_sandbox(self, spec: SandboxSpec) -> bytes:
+    async def run_sandbox(self, spec: SandboxSpec, workspace_dir: Path | None = None) -> bytes:
         if self._closing:
             raise ProcessJobFailure("process runner is shutting down")
         if not spec.argv:
@@ -525,13 +527,29 @@ class ProcessJobRunner:
                 "max_memory_mb": self.max_memory_mb,
             },
             timeout_seconds,
+            workspace_dir=workspace_dir,
         )
 
-    async def _run_job(self, job: dict[str, Any], timeout_seconds: float) -> bytes:
+    async def _run_job(
+        self,
+        job: dict[str, Any],
+        timeout_seconds: float,
+        workspace_dir: Path | None = None,
+    ) -> bytes:
         slot_index = await self._slots.get()
         scratch_dir = Path(tempfile.mkdtemp(prefix="job-", dir=str(self.work_dir)))
         marker_path = scratch_dir / "marker.json"
-        job = {**job, "scratch_dir": str(scratch_dir), "marker_path": str(marker_path)}
+        if workspace_dir is not None:
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+            workdir = workspace_dir
+        else:
+            workdir = scratch_dir
+        job = {
+            **job,
+            "scratch_dir": str(scratch_dir),
+            "marker_path": str(marker_path),
+            "workdir": str(workdir),
+        }
         destroyed = False
         wrapped: asyncio.Future[dict[str, Any]] | None = None
         try:
@@ -683,6 +701,12 @@ class WorkerNode:
         self.store = TaskStore(Path(self.cfg.get("db_path", "./data/worker.sqlite3")))
         self.work_dir = Path(self.cfg.get("work_dir", "./data/work")) / self.node_id
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.session_workspace_ttl_seconds = max(
+            60.0, float(self.cfg.get("session_workspace_ttl_seconds", 86400))
+        )
+        self.sessions_dir = self.work_dir / "sessions"
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self._prune_session_workspaces()
 
         store_cfg = self.cfg.get("result_store", {})
         self.upload_url_template = str(store_cfg.get("upload_url_template", ""))
@@ -712,6 +736,24 @@ class WorkerNode:
         self._run_tasks: set[asyncio.Task[Any]] = set()
         self._callback_tasks: set[asyncio.Task[Any]] = set()
         self._background: list[asyncio.Task[Any]] = []
+
+    def _prune_session_workspaces(self) -> None:
+        cutoff = time.time() - self.session_workspace_ttl_seconds
+        for entry in self.sessions_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                continue
+
+    def _session_workspace(self, session_id: str) -> Path:
+        # Hash the opaque session handle so it can never escape the node's session root.
+        digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+        path = self.sessions_dir / digest
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -977,6 +1019,9 @@ class WorkerNode:
             payload=payload,
             http=self.http,
         )
+        workspace_dir: Path | None = None
+        if meta.session_id and meta.task_type in SANDBOX_HANDLERS:
+            workspace_dir = self._session_workspace(meta.session_id)
 
         if meta.task_type in IO_HANDLERS:
             try:
@@ -997,11 +1042,16 @@ class WorkerNode:
         elif meta.task_type in SANDBOX_HANDLERS:
             spec = SANDBOX_HANDLERS[meta.task_type](context)
             try:
-                output = await self.runner.run_sandbox(spec)
+                output = await self.runner.run_sandbox(spec, workspace_dir=workspace_dir)
             except ProcessJobTimeout as exc:
                 raise TaskTimeout(str(exc)) from exc
             except ProcessJobFailure as exc:
                 raise TaskExecutionError(str(exc)) from exc
+            if workspace_dir is not None:
+                try:
+                    os.utime(workspace_dir, None)
+                except OSError:
+                    pass
         else:
             raise TaskExecutionError(f"unsupported task_type {meta.task_type}")
 

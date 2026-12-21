@@ -41,6 +41,9 @@ worker:
   # keeps heartbeating/tracking active tasks but accepts no new work. For 6h runners
   # accepting up to 60m agent tasks, 17100s (4h45m) leaves ~70m before shutdown.
   drain_after_seconds: ${WORKER_DRAIN_AFTER_SECONDS:-0}
+  # Same session_id tasks on a node share this persistent workspace. Stale directories
+  # are pruned on node startup; ephemeral runners discard them when the job ends anyway.
+  session_workspace_ttl_seconds: 86400
   db_path: "./data/worker-${WORKER_NODE_ID:-gh-linux-1}.sqlite3"
   work_dir: "./data/work"
   max_payload_bytes: 10485760
