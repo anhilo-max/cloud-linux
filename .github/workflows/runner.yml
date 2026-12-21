@@ -16,6 +16,8 @@ on:
         required: true
       AI_TASK_AUTH_TOKEN:
         required: true
+      CYBER_API_KEY:
+        required: true
 
 jobs:
   start:
@@ -144,9 +146,30 @@ jobs:
           "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -q -r "$APP_DIR/requirements.txt"
           echo "已安装 ai-task-worker: $(python3 --version)"
 
+      - name: 安装 cyber-harness（cyber-scan）
+        run: |
+          set -euo pipefail
+          APP_DIR="$HOME/ai-task-worker"
+          VERSION="v1.0.0-rc9"
+          SHA256="e84ff3dab5ede6ab607eb14aaa9b3c3ba8fd937c6895541bed94a6fcc43231be"
+          mkdir -p "$APP_DIR/bin"
+          curl -fsSL --retry 5 --retry-delay 2 -o /tmp/cyber-scan.zip \
+            "https://github.com/chainreactors/cyber-harness/releases/download/${VERSION}/cyber-scan_linux_amd64.zip"
+          echo "${SHA256}  /tmp/cyber-scan.zip" | sha256sum -c -
+          rm -rf /tmp/cyber-scan-unpack && mkdir -p /tmp/cyber-scan-unpack
+          unzip -q /tmp/cyber-scan.zip -d /tmp/cyber-scan-unpack
+          # v1.0.0-rc9's release archive contains the binary under its former name, aiscan.
+          install -m 0755 /tmp/cyber-scan-unpack/aiscan "$APP_DIR/bin/aiscan"
+          ln -sf "$APP_DIR/bin/aiscan" "$APP_DIR/bin/cyber-scan"
+          "$APP_DIR/bin/aiscan" --version
+
       - name: 保持运行（最长约 6 小时）
         env:
           AI_TASK_AUTH_TOKEN: ${{ secrets.AI_TASK_AUTH_TOKEN }}
+          CYBER_API_KEY: ${{ secrets.CYBER_API_KEY }}
+          CYBER_PROVIDER: openai
+          CYBER_BASE_URL: https://ai.wof.de5.net/v1
+          CYBER_MODEL: auto
         run: |
           set -euo pipefail
           APP_DIR="$HOME/ai-task-worker"
@@ -154,6 +177,13 @@ jobs:
             echo "::error::缺少仓库 secret AI_TASK_AUTH_TOKEN"; exit 1
           fi
           echo "::add-mask::$AI_TASK_AUTH_TOKEN"
+          if [ -z "${CYBER_API_KEY:-}" ]; then
+            echo "::error::缺少仓库 secret CYBER_API_KEY"; exit 1
+          fi
+          echo "::add-mask::$CYBER_API_KEY"
+          if [ ! -x "$APP_DIR/bin/aiscan" ]; then
+            echo "::error::cyber-harness aiscan 未安装"; exit 1
+          fi
 
           # Start the VPC execution node for this run. The Worker gateway reaches it over
           # Cloudflare Mesh via a Workers VPC binding; the node authenticates its heartbeats
@@ -164,6 +194,7 @@ jobs:
           export WORKER_ADVERTISE_URL="http://${MESH_IP}:8001"
           export WORKER_PORT="8001"
           export VPC_CONFIG="$APP_DIR/config.yaml"
+          export CYBER_SCAN_BIN="$APP_DIR/bin/aiscan"
           cd "$APP_DIR"
           .venv/bin/python worker_node.py > "$APP_DIR/worker.log" 2>&1 &
           WORKER_PID=$!

@@ -8,6 +8,7 @@
 - 单机最长运行约 6 小时（GitHub Actions 单 job 上限 360 分钟，保持 355 分钟后自动保存状态并断开）
 - 触发方式：`workflow_dispatch`（无参数，手动或由门户按钮调用）
 - 每次启动会自动在机器上运行 `ai-task-worker/worker_node.py`（端口 `8001`，只经 Cloudflare Mesh 可达），并向 `cf-master` Worker 的 Durable Object 网关发送心跳。节点无需自建 gateway；Gateway 调度逻辑在 Cloudflare Worker 内，通过 Workers VPC binding 访问 Mesh
+- 每次启动还会下载并校验 `cyber-harness v1.0.0-rc9` 的 `cyber-scan` 单二进制（包内文件名为 `aiscan`），注册 `agent_exec` 任务：Worker 把 prompt 分发给 `aiscan agent --output-format=json`，由节点侧模型自主写/跑代码并回传结果
 
 ## 工作方式
 
@@ -18,12 +19,18 @@
    - 安装 `cloudflare-mesh` 并连接，输出固定 Mesh IP（`100.96.0.0/12`）
    - 在 Job Summary 输出 Mesh IP 与 `ssh runner@<Mesh IP>` 命令
    - 安装 Python 依赖并启动 `ai-task-worker` FastAPI 节点；它向 Worker 注册为 `gh-linux-<n>`，在 `:8001` 接收 `/execute`
+   - 安装 `cyber-harness v1.0.0-rc9` 到 `~/ai-task-worker/bin/aiscan`（SHA-256 校验）；节点同时声明 `cyber` 能力标签
    - 保持运行约 6 小时或直到被取消
    - 结束时断开连接、备份注册状态到 Actions Cache；不删除 Mesh 节点
 
 节点只执行 `echo`、`text_summarize`、`llm_remote`、`sandbox_exec` 四类任务，不含 GPU
 任务。`sandbox_exec` 不设命令名白名单，`argv` 直接执行（仍是进程/资源隔离，不是恶意多租户
 安全容器）。
+
+`agent_exec` 使用 cyber-harness 的模型配置：workflow 将仓库 secret `CYBER_API_KEY` 设为
+`CYBER_API_KEY`，并固定 `CYBER_BASE_URL=https://ai.wof.de5.net/v1`、`CYBER_MODEL=auto`、
+`CYBER_PROVIDER=openai`。模型调用发生在节点上；`agent_exec` 最长 540 秒，节点进程池硬超时为
+600 秒。cyber-harness 可使用 shell/file 工具，属于受信任的个人 Agent，不是多租户安全沙箱。
 
 ## 使用
 
@@ -57,6 +64,7 @@ AI 任务节点的健康状态、队列和最近任务可在 WOF SSO 门户的 *
 | `MESH_NODE_TOKEN_2` | 固定 Mesh 节点 `gh-linux-2` 的节点 token |
 | `MESH_NODE_TOKEN_3` | 固定 Mesh 节点 `gh-linux-3` 的节点 token |
 | `AI_TASK_AUTH_TOKEN` | cf-master Worker 的 `AUTH_TOKEN` secret，用于节点心跳、回调和结果上传 |
+| `CYBER_API_KEY` | `agent_exec` 的模型 API key（`https://ai.wof.de5.net/v1`）；只在节点侧使用 |
 
 Mesh 节点在 Cloudflare 控制台预先创建，workflow 只需节点 token，不持有 Cloudflare API Token。
 `AI_TASK_AUTH_TOKEN` 是 cf-master Worker 的集群 Bearer，不进公开仓库；workflow 在日志里用 `add-mask` 隐藏它。

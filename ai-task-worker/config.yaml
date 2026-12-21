@@ -22,7 +22,7 @@ worker:
   host: "0.0.0.0"
   port: ${WORKER_PORT:-8001}
   # Capability tag matched by cf-master TASK_ROUTES for sandbox_exec.
-  tags: ["sandbox"]
+  tags: ["sandbox", "cyber"]
 
   # Base URL of the Cloudflare Worker (not a VPC gateway process). The Worker's
   # Durable Object gateway calls this node through a Workers VPC binding, and
@@ -57,10 +57,10 @@ worker:
   # on the event loop. A timed-out slot is SIGKILLed and its executor replaced.
   process_pool:
     max_workers: 2
-    hard_timeout_seconds: 120
+    hard_timeout_seconds: 600       # agent_exec may use up to 540s plus grace
     grace_seconds: 1.0
-    max_output_bytes: 1048576
-    max_memory_mb: 1024
+    max_output_bytes: 4194304       # headroom for cyber-harness logs / command output
+    max_memory_mb: 4096             # Go runtime needs more virtual address space than 1 GiB
     # No command-name allowlist: sandbox_exec runs any argv as the worker OS user.
     # This is process/resource isolation, not a hostile multi-tenant sandbox.
 

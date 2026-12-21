@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -168,6 +169,61 @@ def prepare_sandbox_exec(ctx: TaskContext) -> SandboxSpec:
 
 
 # ---------------------------------------------------------------------------
+# Headless cyber-harness (cyber-scan / aiscan) agent task
+# ---------------------------------------------------------------------------
+
+AGENT_DEFAULT_TIMEOUT_SECONDS = 300
+AGENT_MAX_TIMEOUT_SECONDS = 540
+
+
+def prepare_agent_exec(ctx: TaskContext) -> SandboxSpec:
+    """Turn a prompt into a one-shot `aiscan agent` execution.
+
+    Payload: {"prompt": "...", "timeout_seconds": 300}.
+    The agent binary, model endpoint and key come from the node environment
+    (CYBER_SCAN_BIN, CYBER_PROVIDER, CYBER_BASE_URL, CYBER_MODEL, CYBER_API_KEY).
+    The agent runs in the job's scratch directory and may call shell and file tools;
+    it is not a container or multi-tenant security boundary.
+    """
+    payload = ctx.payload
+    if not isinstance(payload, dict):
+        raise ValueError("agent_exec payload must be a JSON object")
+    prompt = require_nonempty_string(payload.get("prompt"), "prompt", max_length=100_000)
+    timeout = _bounded_int(
+        payload.get("timeout_seconds", AGENT_DEFAULT_TIMEOUT_SECONDS),
+        "timeout_seconds",
+        5,
+        AGENT_MAX_TIMEOUT_SECONDS,
+    )
+
+    binary = os.environ.get("CYBER_SCAN_BIN", "").strip()
+    if not binary:
+        binary = shutil.which("cyber-scan") or shutil.which("aiscan") or ""
+    if not binary or not os.path.isfile(binary):
+        raise RuntimeError(
+            "cyber-harness is not installed on this worker node (set CYBER_SCAN_BIN or install aiscan)"
+        )
+
+    env: dict[str, str] = {}
+    for key in ("CYBER_PROVIDER", "CYBER_BASE_URL", "CYBER_MODEL", "CYBER_API_KEY"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            env[key] = value
+    if not env.get("CYBER_API_KEY"):
+        raise RuntimeError("CYBER_API_KEY is not configured on this worker node")
+
+    argv = [
+        binary,
+        "agent",
+        "--no-color",
+        "--output-format=json",
+        f"--timeout={timeout}",
+        f"--prompt={prompt}",
+    ]
+    return SandboxSpec(argv=argv, timeout_seconds=float(timeout), env=env)
+
+
+# ---------------------------------------------------------------------------
 # Registries consumed by worker_node.py
 # ---------------------------------------------------------------------------
 
@@ -180,6 +236,7 @@ CPU_HANDLERS: dict[str, Callable[[Any, str], Any]] = {
 }
 SANDBOX_HANDLERS: dict[str, Callable[[TaskContext], SandboxSpec]] = {
     "sandbox_exec": prepare_sandbox_exec,
+    "agent_exec": prepare_agent_exec,
 }
 
 
